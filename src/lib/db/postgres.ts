@@ -103,7 +103,7 @@ export function getPostgresPool(): Pool | null {
       connectionString,
       max: 10,
       idleTimeoutMillis: 30_000,
-      connectionTimeoutMillis: 2_000,
+      connectionTimeoutMillis: 15_000,
     });
   }
   return globalThis.__railbitePgPool;
