@@ -46,19 +46,20 @@ export function QrScannerPanel() {
       .finally(() => setLoadingSamples(false));
 
     return () => {
-      stopCamera();
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
     };
   }, []);
 
   function stopCamera() {
-    if (rafRef.current) {
+    if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
-    }
+    if (videoRef.current) videoRef.current.srcObject = null;
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
     setCameraActive(false);
   }
 
@@ -88,53 +89,85 @@ export function QrScannerPanel() {
 
   async function startCamera() {
     setScanError(null);
+    if (!window.isSecureContext) {
+      setScanError("Camera requires HTTPS (or localhost). Open this page over a secure connection, or upload a QR image.");
+      return;
+    }
     if (!navigator.mediaDevices?.getUserMedia) {
-      setScanError(
-        "Camera access unavailable in this browser. Upload a QR image or enter the packet code below."
-      );
+      setScanError("This browser does not support camera access. Upload a QR image or enter the packet code manually.");
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "environment" },
-      });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        });
+      } catch (firstError) {
+        const errorName = firstError instanceof DOMException ? firstError.name : "";
+        if (!["OverconstrainedError", "NotFoundError", "ConstraintNotSatisfiedError"].includes(errorName)) throw firstError;
+        stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+      }
       streamRef.current = stream;
       setCameraActive(true);
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
-      }
-
-      const scanFrame = () => {
-        const video = videoRef.current;
-        const canvas = canvasRef.current;
-        if (!video || !canvas || video.readyState !== video.HAVE_ENOUGH_DATA) {
-          rafRef.current = requestAnimationFrame(scanFrame);
-          return;
-        }
-        canvas.width = video.videoWidth;
-        canvas.height = video.videoHeight;
-        const ctx = canvas.getContext("2d");
-        if (ctx) {
-          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-          const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-          const decoded = jsQR(imageData.data, canvas.width, canvas.height);
-          if (decoded?.data) {
-            void verifyAndNavigate(decoded.data);
-            return;
-          }
-        }
-        rafRef.current = requestAnimationFrame(scanFrame);
-      };
-
-      rafRef.current = requestAnimationFrame(scanFrame);
-    } catch {
+    } catch (cause) {
+      const name = cause instanceof DOMException ? cause.name : "";
       setScanError(
-        "Camera permission denied or no camera detected. You can upload a QR image or click any sample QR packet below."
+        name === "NotAllowedError" || name === "PermissionDeniedError"
+          ? "Camera permission was denied. Allow camera access in your browser/site settings, then try again."
+          : name === "NotFoundError" || name === "DevicesNotFoundError"
+            ? "No camera was found on this device. Upload a QR image or enter the packet code manually."
+            : name === "NotReadableError" || name === "TrackStartError"
+              ? "The camera is busy or unavailable. Close other camera apps/tabs and try again."
+              : "Unable to start the camera. Check browser permissions and device availability, or upload a QR image."
       );
       stopCamera();
     }
   }
+
+  useEffect(() => {
+    if (!cameraActive) return;
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    const stream = streamRef.current;
+    if (!video || !canvas || !stream) return;
+    let cancelled = false;
+    video.srcObject = stream;
+    void video.play().then(() => {
+      const scanFrame = () => {
+        if (cancelled || !streamRef.current) return;
+        if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth > 0) {
+          canvas.width = video.videoWidth;
+          canvas.height = video.videoHeight;
+          const context = canvas.getContext("2d", { willReadFrequently: true });
+          if (context) {
+            context.drawImage(video, 0, 0, canvas.width, canvas.height);
+            const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+            const decoded = jsQR(pixels.data, canvas.width, canvas.height);
+            if (decoded?.data) {
+              if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+              rafRef.current = null;
+              void verifyAndNavigate(decoded.data);
+              return;
+            }
+          }
+        }
+        rafRef.current = requestAnimationFrame(scanFrame);
+      };
+      if (!cancelled) rafRef.current = requestAnimationFrame(scanFrame);
+    }).catch(() => {
+      if (!cancelled) {
+        setScanError("Camera preview could not start. Check camera permission and try again.");
+        stopCamera();
+      }
+    });
+    return () => {
+      cancelled = true;
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    };
+  }, [cameraActive]);
 
   async function handleQrImageUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
