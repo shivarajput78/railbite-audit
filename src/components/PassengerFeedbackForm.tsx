@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -78,6 +78,113 @@ export function PassengerFeedbackForm({ info }: { info: VerifiedQRInfo }) {
   const [comment, setComment] = useState("");
   const [photos, setPhotos] = useState<UploadedPhoto[]>([]);
   const [processingPhoto, setProcessingPhoto] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraStarting, setCameraStarting] = useState(false);
+  const [capturedPreview, setCapturedPreview] = useState<string | null>(null);
+  const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const cameraFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  function stopPhotoCamera() {
+    cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
+    cameraStreamRef.current = null;
+    if (cameraVideoRef.current) cameraVideoRef.current.srcObject = null;
+    setCameraOpen(false);
+    setCameraStarting(false);
+  }
+
+  useEffect(() => {
+    if (!cameraOpen || !cameraStreamRef.current || !cameraVideoRef.current) return;
+    const video = cameraVideoRef.current;
+    video.srcObject = cameraStreamRef.current;
+    void video.play().catch(() => setError("Camera preview failed. Please retry or upload a photo."));
+  }, [cameraOpen]);
+
+  useEffect(() => () => {
+    cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
+  }, []);
+
+  async function openPhotoCamera() {
+    setError(null);
+    if (photos.length >= 3 || processingPhoto) return;
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      cameraFileInputRef.current?.click();
+      return;
+    }
+    setCameraStarting(true);
+    try {
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { facingMode: { ideal: "environment" }, width: { ideal: 1600 }, height: { ideal: 1200 } },
+        });
+      } catch (firstError) {
+        const name = firstError instanceof DOMException ? firstError.name : "";
+        if (!["OverconstrainedError", "NotFoundError", "ConstraintNotSatisfiedError"].includes(name)) throw firstError;
+        stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+      }
+      cameraStreamRef.current = stream;
+      setCameraOpen(true);
+      setCameraStarting(false);
+    } catch (cause) {
+      const name = cause instanceof DOMException ? cause.name : "";
+      setCameraStarting(false);
+      setError(
+        name === "NotAllowedError" || name === "PermissionDeniedError"
+          ? "Camera permission denied. Allow camera access in browser settings, or use Upload from Device."
+          : name === "NotFoundError" || name === "DevicesNotFoundError"
+            ? "No camera detected. Use Upload from Device instead."
+            : name === "NotReadableError"
+              ? "Camera is being used by another app. Close it and retry, or upload a photo."
+              : "Could not open camera. Use Upload from Device instead."
+      );
+      cameraFileInputRef.current?.click();
+    }
+  }
+
+  function captureFoodPhoto() {
+    const video = cameraVideoRef.current;
+    if (!video || !video.videoWidth || !video.videoHeight) {
+      setError("Camera is not ready yet. Wait for the preview, then capture.");
+      return;
+    }
+    const canvas = document.createElement("canvas");
+    const scale = Math.min(1, 1920 / Math.max(video.videoWidth, video.videoHeight));
+    canvas.width = Math.round(video.videoWidth * scale);
+    canvas.height = Math.round(video.videoHeight * scale);
+    const context = canvas.getContext("2d");
+    if (!context) {
+      setError("Unable to capture image on this device.");
+      return;
+    }
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    setCapturedPreview(canvas.toDataURL("image/jpeg", 0.9));
+    stopPhotoCamera();
+  }
+
+  async function saveCapturedPhoto() {
+    if (!capturedPreview || photos.length >= 3) return;
+    setProcessingPhoto(true);
+    setError(null);
+    try {
+      const response = await fetch(capturedPreview);
+      const blob = await response.blob();
+      const file = new File([blob], "food-evidence-" + Date.now() + ".jpg", { type: "image/jpeg" });
+      const compressed = await compressImageFile(file);
+      setPhotos((prev) => [...prev, compressed].slice(0, 3));
+      setCapturedPreview(null);
+    } catch {
+      setError("Could not process captured photo. Please retake or upload an image.");
+    } finally {
+      setProcessingPhoto(false);
+    }
+  }
+
+  function retakePhoto() {
+    setCapturedPreview(null);
+    void openPhotoCamera();
+  }
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submittedResult, setSubmittedResult] = useState<{
@@ -320,18 +427,23 @@ export function PassengerFeedbackForm({ info }: { info: VerifiedQRInfo }) {
 
         <div className="rounded-xl border border-dashed border-slate-700 bg-slate-950/60 p-5 text-center">
           <div className="flex flex-wrap items-center justify-center gap-3">
-            <label className="inline-flex items-center gap-2 rounded-xl bg-sky-500/15 border border-sky-500/35 px-4 py-2.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/25 transition cursor-pointer">
+            <button
+              type="button"
+              onClick={openPhotoCamera}
+              disabled={photos.length >= 3 || processingPhoto || cameraStarting}
+              className="inline-flex items-center gap-2 rounded-xl bg-sky-500/15 border border-sky-500/35 px-4 py-2.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/25 disabled:opacity-50 transition"
+            >
               <Camera className="h-4 w-4" />
-              Take Food Photo
-              <input
-                type="file"
-                accept="image/*"
-                capture="environment"
-                onChange={handlePhotoUpload}
-                disabled={photos.length >= 3 || processingPhoto}
-                className="hidden"
-              />
-            </label>
+              {cameraStarting ? "Opening Camera..." : "Take Food Photo"}
+            </button>
+            <input
+              ref={cameraFileInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={handlePhotoUpload}
+              className="hidden"
+            />
             <label className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-4 py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-800 transition cursor-pointer">
               <UploadCloud className="h-4 w-4 text-amber-400" />
               {processingPhoto ? "Compressing..." : "Upload from Device"}
@@ -345,6 +457,35 @@ export function PassengerFeedbackForm({ info }: { info: VerifiedQRInfo }) {
               />
             </label>
           </div>
+          {cameraOpen && (
+            <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/90 p-4" role="dialog" aria-modal="true" aria-label="Capture food evidence photo">
+              <div className="w-full max-w-2xl space-y-4 rounded-2xl border border-slate-700 bg-slate-950 p-4 sm:p-6">
+                <div className="flex items-center justify-between gap-3">
+                  <h3 className="text-base font-bold text-white">Capture Food Evidence</h3>
+                  <button type="button" onClick={stopPhotoCamera} className="rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-800">Cancel</button>
+                </div>
+                <video ref={cameraVideoRef} muted playsInline autoPlay className="max-h-[65vh] w-full rounded-xl bg-black object-contain" />
+                <p className="text-xs text-slate-400">Keep the food, seal, label, or packaging issue clearly in frame.</p>
+                <div className="flex flex-wrap justify-center gap-3">
+                  <button type="button" onClick={captureFoodPhoto} className="rounded-xl bg-sky-500 px-6 py-3 text-sm font-bold text-slate-950">Capture Photo</button>
+                  <button type="button" onClick={stopPhotoCamera} className="rounded-xl border border-slate-700 px-5 py-3 text-sm text-slate-200">Cancel</button>
+                </div>
+              </div>
+            </div>
+          )}
+          {capturedPreview && (
+            <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/90 p-4" role="dialog" aria-modal="true" aria-label="Review captured food photo">
+              <div className="w-full max-w-2xl space-y-4 rounded-2xl border border-slate-700 bg-slate-950 p-4 sm:p-6">
+                <h3 className="text-base font-bold text-white">Review Photo</h3>
+                <img src={capturedPreview} alt="Captured food evidence preview" className="max-h-[65vh] w-full rounded-xl bg-black object-contain" />
+                <div className="flex flex-wrap justify-center gap-3">
+                  <button type="button" onClick={saveCapturedPhoto} disabled={processingPhoto} className="rounded-xl bg-emerald-500 px-5 py-3 text-sm font-bold text-slate-950 disabled:opacity-50">{processingPhoto ? "Saving..." : "Use This Photo"}</button>
+                  <button type="button" onClick={retakePhoto} disabled={processingPhoto} className="rounded-xl border border-slate-700 px-5 py-3 text-sm text-slate-200 disabled:opacity-50">Retake</button>
+                  <button type="button" onClick={() => setCapturedPreview(null)} disabled={processingPhoto} className="rounded-xl border border-rose-500/40 px-5 py-3 text-sm text-rose-300 disabled:opacity-50">Discard</button>
+                </div>
+              </div>
+            </div>
+          )}
           <p className="mt-2 text-[11px] text-slate-500">
             Images are automatically optimized and stored in MongoDB evidence
             vault.
