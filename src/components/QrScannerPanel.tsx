@@ -127,7 +127,7 @@ export function QrScannerPanel() {
   }
 
   useEffect(() => {
-    if (!cameraActive) return;
+    if (!cameraActive || verifying) return;
     const video = videoRef.current;
     const canvas = canvasRef.current;
     const stream = streamRef.current;
@@ -167,7 +167,7 @@ export function QrScannerPanel() {
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     };
-  }, [cameraActive]);
+  }, [cameraActive, verifying]);
 
   async function handleQrImageUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
