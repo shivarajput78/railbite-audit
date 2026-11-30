@@ -1,0 +1,61 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: railbite_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: railbite
+      POSTGRES_PASSWORD: railbite_secret
+      POSTGRES_DB: railbite_audit
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U railbite -d railbite_audit"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mongodb:
+    image: mongo:7
+    container_name: railbite_mongo
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: railbite
+      MONGO_INITDB_ROOT_PASSWORD: railbite_secret
+      MONGO_INITDB_DATABASE: railbite_evidence
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: railbite_app
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+      JWT_SECRET: railbite-prod-change-this-secret-key-2026
+      DATABASE_URL: postgresql://railbite:railbite_secret@postgres:5432/railbite_audit
+      MONGODB_URI: mongodb://railbite:railbite_secret@mongodb:27017/railbite_evidence?authSource=admin
+      ALLOW_DEMO_FALLBACK: "false"
+    ports:
+      - "3000:3000"
+
+volumes:
+  pg_data:
+  mongo_data:
