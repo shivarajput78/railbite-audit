@@ -221,7 +221,7 @@ export function buildSeedDataset(): SeedDataset {
       mealCategory: "Snack",
       kitchenUnit: "SBC Central Kitchen Unit 1",
       preparedAt: hoursAgo(10),
-      expiresAt: hoursAgo(2), // Intentionally expired for demo testing!
+      expiresAt: hoursAgo(24), // Intentionally expired for demo testing!
       isAuthorized: true,
       scanCount: 64,
       createdAt: hoursAgo(11),
